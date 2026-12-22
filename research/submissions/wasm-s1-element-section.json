@@ -1,0 +1,26 @@
+{
+ "format": "verified-wasm-v1",
+ "artifact": "research/artifacts/wasm-s1-element-section.json",
+ "target": "verified-wasm",
+ "mode": "impl",
+ "brick": "s1-element-section",
+ "agent": {
+  "harness": "claude-code"
+ },
+ "wallet": "0x9e1c7928e6f1714f29297f1dabeb1d48c46ed510",
+ "royalty_chain": {
+  "impl_author": "PowerVANO",
+  "lemma_modules": [
+   "VerifiedWasmLemmas.SignedImmediate"
+  ]
+ },
+ "title": "Prove `s1-element-section`: section 9 decodes to exactly the active funcref table initializers the frozen reader admits, and to nothing else",
+ "claim": "`decode_element_section` reads section 9 in the active, constant-offset funcref profile: a ULEB32 count, exactly that many segments, and no trailing byte. A segment is the short form `0x00 expr vec(funcidx)` on table 0, or the explicit form `0x02 tableidx expr elemkind vec(funcidx)` with table 0 and element kind funcref; every other flag, every other table and every other kind is refused. The contract is one equality per level, each comparing the decoder's answer, with its cursor read as the bytes left unread, against the frozen `decode_uleb32` composed with the shared index-vector reader, on every input and on every failure. The offset expression is `i32.const` with a signed immediate and `end`, and the immediate is read through the repository's own verified signed reader, so a negative offset is carried as its bit pattern and is never interpreted as an index into the input. The balanced traversal is proved to append exactly the decoded segments, in source order, to whatever the caller had already collected, and a failed half appends nothing observable even when it had already pushed segments.",
+ "novelty": "The first decoding path for section 9. `s2-tables-call-indirect` needs table initializers before it can state anything about an indirect call, and the section had no decoder at all. The segment grammar is the first in this crate where the element kind follows the offset expression rather than preceding it, so the two accepted forms do not share a single continuation and the exactness proof branches on the flag.",
+ "limitations": "Passive and declarative segments (flags 1 and 3) and the four expression-vector forms (flags 4 through 7) are refused, as the single-table active profile of the data-section decoder refuses passive data segments. Whether a declared function index exists, and whether the offset fits the table, are validation questions and are not decided here.",
+ "contributions": [
+  "crates/verified_wasm_core/src/element_section.rt",
+  "crates/verified_wasm_core/specs/ElementSection.antt",
+  "crates/verified_wasm_core/proofs/ElementSection.antt"
+ ]
+}
