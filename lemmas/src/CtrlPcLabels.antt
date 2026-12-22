@@ -1,0 +1,315 @@
+-- Shared control-label lemmas: what a branch to a label does, in terms of the label alone.
+--
+-- The frozen semantics resolves a branch by walking the control-frame stack (`unwind_branch`). An
+-- interpreter that resolves block structure while decoding carries the same information in the
+-- operation: a target position, the operand height to truncate to, and the arity of the label. These
+-- lemmas say that the walk's outcome is fixed by the target frame — its arity, the operands saved
+-- below it, and the code it continues with — and never by the operand stack the branch leaves. That
+-- is the fact a decode-time branch target needs before it can be called sound, and it is also what a
+-- lowering needs to emit one jump for a branch.
+--
+-- Frozen-side only: nothing here imports a crate module, so every consumer can import it.
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, WasmVal, unwind_branch, unwind_return
+from VerifiedWasmSpec.Syntax use InstrSeq
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use length-append, length-take_of_le
+use X86.Std.List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- An option that is absent is not an option that is present: the clash the walks are read by.
+none_not_some : {A : Type 0} {x : A} → none ≡ some x → ⊥
+none_not_some e = cc
+
+-- Two options that are present hold the same frame.
+some_inj : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+some_inj e = cc
+
+
+-- ## The label a branch names
+
+-- The number of operands a branch to this label carries. A loop takes its parameters, a block and
+-- a function their results.
+unfoldable pub label_arity : CtrlFrame → ℕ
+label_arity cf =
+    elim cf.kind [
+      | CtrlKind.block_k arity ↦ arity
+      | CtrlKind.loop_k param_arity _ _ ↦ param_arity
+      | CtrlKind.func_k arity _ ↦ arity
+    ]
+
+-- The operands the label keeps below the ones a branch carries: the height a branch truncates to,
+-- before the label's own results are pushed back.
+unfoldable pub label_base : CtrlFrame → ℕ
+label_base cf = List.length cf.saved_stack
+
+-- The code a branch to this label continues with. A loop re-enters its body; the others go on with
+-- what follows the construct.
+unfoldable pub label_code : CtrlFrame → InstrSeq
+label_code cf =
+    elim cf.kind [
+      | CtrlKind.block_k _ ↦ cf.rest_code
+      | CtrlKind.loop_k _ _ loop_body ↦ loop_body
+      | CtrlKind.func_k _ _ ↦ cf.rest_code
+    ]
+
+-- The frame a branch of this depth names, or none when the depth leaves the function. This is the
+-- label the whole module speaks about.
+unfoldable pub label_frame : (l : ℕ) → List CtrlFrame → Option CtrlFrame
+label_frame _ [] = none
+label_frame zero (cf ∷ _) = some cf
+label_frame (suc l) (cf ∷ rest_cfs) =
+    elim cf.kind [ CtrlKind.func_k _ _ ↦ none | _ ↦ label_frame l rest_cfs ]
+
+-- ## What a branch leaves behind
+
+-- The locals after a branch: only the function's own label restores the caller's.
+unfoldable pub branch_locals : CtrlFrame → List WasmVal → List WasmVal
+branch_locals cf locals =
+    elim cf.kind [
+      | CtrlKind.block_k _ ↦ locals
+      | CtrlKind.loop_k _ _ _ ↦ locals
+      | CtrlKind.func_k _ saved_locals ↦ saved_locals
+    ]
+
+-- The activations a branch leaves: one for the function's own label, none otherwise.
+unfoldable pub branch_depth : CtrlFrame → ℕ
+branch_depth cf =
+    elim cf.kind [
+      | CtrlKind.block_k _ ↦ zero
+      | CtrlKind.loop_k _ _ _ ↦ zero
+      | CtrlKind.func_k _ _ ↦ suc zero
+    ]
+
+-- The control frames left after a branch of this depth. A loop keeps its own frame, so that the
+-- next iteration can branch to it again.
+unfoldable pub label_rest : (l : ℕ) → List CtrlFrame → List CtrlFrame
+label_rest _ [] = []
+label_rest zero (cf ∷ rest_cfs) =
+    elim cf.kind [
+      | CtrlKind.block_k _ ↦ rest_cfs
+      | CtrlKind.loop_k _ _ _ ↦ cf ∷ rest_cfs
+      | CtrlKind.func_k _ _ ↦ rest_cfs
+    ]
+label_rest (suc l) (_ ∷ rest_cfs) = label_rest l rest_cfs
+
+-- ## One frame of the walk
+
+-- The innermost label, with the frame's kind named so that the case split reaches the hypothesis as
+-- well as the goal.
+branch_base : (k : CtrlKind) (saved : List WasmVal) (code : InstrSeq)
+    (rest_cfs : List CtrlFrame) (stack locals : List WasmVal)
+    → unwind_branch zero stack
+        (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs) locals
+      ≡ some (branch_locals (record { kind = k; saved_stack = saved; rest_code = code }) locals,
+          List.take (label_arity (record { kind = k; saved_stack = saved; rest_code = code })) stack
+            ++ saved,
+          label_rest zero (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs),
+          label_code (record { kind = k; saved_stack = saved; rest_code = code }),
+          branch_depth (record { kind = k; saved_stack = saved; rest_code = code }))
+unfolding unwind_branch label_rest branch_locals branch_depth label_arity label_code
+branch_base k saved code rest_cfs stack locals =
+    elim k as (λ kk.
+        unwind_branch zero stack
+            (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs) locals
+          ≡ some (branch_locals (record { kind = kk; saved_stack = saved; rest_code = code }) locals,
+              List.take
+                  (label_arity (record { kind = kk; saved_stack = saved; rest_code = code })) stack
+                ++ saved,
+              label_rest zero
+                (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs),
+              label_code (record { kind = kk; saved_stack = saved; rest_code = code }),
+              branch_depth (record { kind = kk; saved_stack = saved; rest_code = code }))) [
+      | CtrlKind.block_k _ ↦ refl
+      | CtrlKind.loop_k _ _ _ ↦ refl
+      | CtrlKind.func_k _ _ ↦ refl
+    ]
+
+-- A frame the walk crosses: it stops at a function's own frame and otherwise goes one deeper, and
+-- what it finds below is what the step hands on.
+branch_step : (l : ℕ) (k : CtrlKind) (saved : List WasmVal) (code : InstrSeq)
+    (rest_cfs : List CtrlFrame) (cf : CtrlFrame) (stack locals : List WasmVal)
+    → (label_frame l rest_cfs ≡ some cf
+      → unwind_branch l stack rest_cfs locals
+        ≡ some (branch_locals cf locals, List.take (label_arity cf) stack ++ cf.saved_stack,
+            label_rest l rest_cfs, label_code cf, branch_depth cf))
+    → label_frame (suc l) (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs)
+      ≡ some cf
+    → unwind_branch (suc l) stack
+        (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs) locals
+      ≡ some (branch_locals cf locals, List.take (label_arity cf) stack ++ cf.saved_stack,
+          label_rest (suc l) (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs),
+          label_code cf, branch_depth cf)
+unfolding unwind_branch label_frame label_rest
+branch_step l k saved code rest_cfs cf stack locals below =
+    elim k as (λ kk.
+        label_frame (suc l) (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs)
+          ≡ some cf
+        → unwind_branch (suc l) stack
+            (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs) locals
+          ≡ some (branch_locals cf locals, List.take (label_arity cf) stack ++ cf.saved_stack,
+              label_rest (suc l)
+                (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs),
+              label_code cf, branch_depth cf)) [
+      | CtrlKind.block_k _ ↦ λ found. below found
+      | CtrlKind.loop_k _ _ _ ↦ λ found. below found
+      | CtrlKind.func_k _ _ ↦ λ found. absurd (none_not_some found)
+    ]
+
+-- The same step for a branch that names no label: the walk refuses it exactly where the search does.
+fails_step : (l : ℕ) (k : CtrlKind) (saved : List WasmVal) (code : InstrSeq)
+    (rest_cfs : List CtrlFrame) (stack locals : List WasmVal)
+    → (label_frame l rest_cfs ≡ none → unwind_branch l stack rest_cfs locals ≡ none)
+    → label_frame (suc l) (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs)
+      ≡ none
+    → unwind_branch (suc l) stack
+        (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs) locals ≡ none
+unfolding unwind_branch label_frame
+fails_step l k saved code rest_cfs stack locals below =
+    elim k as (λ kk.
+        label_frame (suc l) (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs)
+          ≡ none
+        → unwind_branch (suc l) stack
+            (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs) locals
+          ≡ none) [
+      | CtrlKind.block_k _ ↦ λ missing. below missing
+      | CtrlKind.loop_k _ _ _ ↦ λ missing. below missing
+      | CtrlKind.func_k _ _ ↦ λ missing. refl
+    ]
+
+-- ## What a branch does, at any depth
+
+-- **A branch is fixed by the label it names.** At every depth, the walk of the frozen semantics
+-- returns the label's own arity of operands over those saved below it, the code the label continues
+-- with, and the locals and activation count that its kind determines. Nothing in the outcome depends
+-- on the operands the branch abandons or on the frames it crosses.
+pub branch_walk : (l : ℕ) (cfs : List CtrlFrame) (cf : CtrlFrame) (stack locals : List WasmVal)
+    → label_frame l cfs ≡ some cf
+    → unwind_branch l stack cfs locals
+      ≡ some (branch_locals cf locals, List.take (label_arity cf) stack ++ cf.saved_stack,
+          label_rest l cfs, label_code cf, branch_depth cf)
+unfolding unwind_branch label_frame
+branch_walk zero [] cf stack locals found = absurd (none_not_some found)
+branch_walk zero (c ∷ rest_cfs) cf stack locals found =
+    rw (some_inj found) (branch_base cf.kind cf.saved_stack cf.rest_code rest_cfs stack locals)
+branch_walk (suc l) [] cf stack locals found = absurd (none_not_some found)
+branch_walk (suc l) (c ∷ rest_cfs) cf stack locals found =
+    branch_step l c.kind c.saved_stack c.rest_code rest_cfs cf stack locals
+      (branch_walk l rest_cfs cf stack locals) found
+
+-- A branch to a depth that leaves the function finds no frame, and the walk refuses it. With the
+-- law above, this is the whole behaviour of `unwind_branch`.
+pub branch_fails : (l : ℕ) (cfs : List CtrlFrame) (stack locals : List WasmVal)
+    → label_frame l cfs ≡ none → unwind_branch l stack cfs locals ≡ none
+unfolding unwind_branch label_frame
+branch_fails zero [] _ _ _ = refl
+branch_fails zero (c ∷ _) _ _ missing = absurd (none_not_some (sym missing))
+branch_fails (suc _) [] _ _ _ = refl
+branch_fails (suc l) (c ∷ rest_cfs) stack locals missing =
+    fails_step l c.kind c.saved_stack c.rest_code rest_cfs stack locals
+      (branch_fails l rest_cfs stack locals) missing
+
+-- ## The height law
+
+-- **The operand height after a branch is fixed by the label.** With enough operands for the label's
+-- arity, the walk leaves exactly `label_arity cf + label_base cf` of them, whatever the block that
+-- branches has pushed. This is the law a truncation height computed while decoding rests on: the
+-- height belongs to the target, so it can be read off once and never recomputed at run time.
+pub branch_height : (l : ℕ) (cfs : List CtrlFrame) (cf : CtrlFrame) (stack locals : List WasmVal)
+    (locals' stack' : List WasmVal) (rest_cfs : List CtrlFrame) (code : InstrSeq) (depth : ℕ)
+    → label_frame l cfs ≡ some cf → label_arity cf ≤ List.length stack
+    → unwind_branch l stack cfs locals ≡ some (locals', stack', rest_cfs, code, depth)
+    → List.length stack' ≡ label_arity cf + label_base cf
+unfolding label_base
+branch_height l cfs cf stack locals locals' stack' rest_cfs code depth found enough walked =
+    let same : some (branch_locals cf locals, List.take (label_arity cf) stack ++ cf.saved_stack,
+          label_rest l cfs, label_code cf, branch_depth cf)
+        ≡ some (locals', stack', rest_cfs, code, depth) =
+      sym (branch_walk l cfs cf stack locals found) ∙ walked in
+    let kept : List.take (label_arity cf) stack ++ cf.saved_stack ≡ stack' =
+      ap (λ o. elim o [ none ↦ cf.saved_stack | some x ↦ let (_, st, _, _, _) = x in st ]) same in
+    sym (ap List.length kept)
+      ∙ (length-append (List.take (label_arity cf) stack) cf.saved_stack
+        ∙ ap (λ n. n + List.length cf.saved_stack)
+            (length-take_of_le (label_arity cf) stack enough))
+
+-- ## Return
+
+-- The frame a return lands on: the innermost activation, however deeply the code is nested.
+unfoldable pub func_frame : List CtrlFrame → Option CtrlFrame
+func_frame [] = none
+func_frame (cf ∷ rest_cfs) =
+    elim cf.kind [ CtrlKind.func_k _ _ ↦ some cf | _ ↦ func_frame rest_cfs ]
+
+-- The frames a return leaves.
+unfoldable pub func_rest : List CtrlFrame → List CtrlFrame
+func_rest [] = []
+func_rest (cf ∷ rest_cfs) =
+    elim cf.kind [ CtrlKind.func_k _ _ ↦ rest_cfs | _ ↦ func_rest rest_cfs ]
+
+-- One frame of a return's walk, with the kind named for the same reason as above.
+return_step : (k : CtrlKind) (saved : List WasmVal) (code : InstrSeq) (rest_cfs : List CtrlFrame)
+    (cf : CtrlFrame) (stack : List WasmVal)
+    → (func_frame rest_cfs ≡ some cf
+      → unwind_return stack rest_cfs
+        ≡ some (branch_locals cf [], List.take (label_arity cf) stack ++ cf.saved_stack,
+            func_rest rest_cfs, cf.rest_code))
+    → func_frame (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs) ≡ some cf
+    → unwind_return stack (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs)
+      ≡ some (branch_locals cf [], List.take (label_arity cf) stack ++ cf.saved_stack,
+          func_rest (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs),
+          cf.rest_code)
+unfolding unwind_return func_frame func_rest branch_locals label_arity
+return_step k saved code rest_cfs cf stack below =
+    elim k as (λ kk.
+        func_frame (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs)
+          ≡ some cf
+        → unwind_return stack
+            (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs)
+          ≡ some (branch_locals cf [], List.take (label_arity cf) stack ++ cf.saved_stack,
+              func_rest (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs),
+              cf.rest_code)) [
+      | CtrlKind.block_k _ ↦ λ found. below found
+      | CtrlKind.loop_k _ _ _ ↦ λ found. below found
+      | CtrlKind.func_k _ _ ↦ λ found. rw (← some_inj found) refl
+    ]
+
+-- The same step for a return with no activation open.
+return_fails_step : (k : CtrlKind) (saved : List WasmVal) (code : InstrSeq)
+    (rest_cfs : List CtrlFrame) (stack : List WasmVal)
+    → (func_frame rest_cfs ≡ none → unwind_return stack rest_cfs ≡ none)
+    → func_frame (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs) ≡ none
+    → unwind_return stack (record { kind = k; saved_stack = saved; rest_code = code } ∷ rest_cfs)
+      ≡ none
+unfolding unwind_return func_frame
+return_fails_step k saved code rest_cfs stack below =
+    elim k as (λ kk.
+        func_frame (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs) ≡ none
+        → unwind_return stack
+            (record { kind = kk; saved_stack = saved; rest_code = code } ∷ rest_cfs) ≡ none) [
+      | CtrlKind.block_k _ ↦ λ missing. below missing
+      | CtrlKind.loop_k _ _ _ ↦ λ missing. below missing
+      | CtrlKind.func_k _ _ ↦ λ missing. absurd (none_not_some (sym missing))
+    ]
+
+-- **A return walks past every block and loop to its own activation.** Its outcome is fixed by that
+-- frame alone, in the same shape a branch to the outermost label leaves.
+pub return_walk : (cfs : List CtrlFrame) (cf : CtrlFrame) (stack : List WasmVal)
+    → func_frame cfs ≡ some cf
+    → unwind_return stack cfs
+      ≡ some (branch_locals cf [], List.take (label_arity cf) stack ++ cf.saved_stack,
+          func_rest cfs, cf.rest_code)
+unfolding unwind_return func_frame func_rest
+return_walk [] cf stack found = absurd (none_not_some found)
+return_walk (c ∷ rest_cfs) cf stack found =
+    return_step c.kind c.saved_stack c.rest_code rest_cfs cf stack
+      (return_walk rest_cfs cf stack) found
+
+-- With no activation open, a return goes nowhere: the two laws together are the whole behaviour.
+pub return_fails : (cfs : List CtrlFrame) (stack : List WasmVal)
+    → func_frame cfs ≡ none → unwind_return stack cfs ≡ none
+unfolding unwind_return func_frame
+return_fails [] _ _ = refl
+return_fails (c ∷ rest_cfs) stack missing =
+    return_fails_step c.kind c.saved_stack c.rest_code rest_cfs stack
+      (return_fails rest_cfs stack) missing
