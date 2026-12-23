@@ -1,0 +1,46 @@
+{
+ "schema_version": 3,
+ "problem": "verified-wasm",
+ "kind": "construction",
+ "title": "Prove the Wasm import section: both names, all four descriptor forms and exact table agreement",
+ "claim": "Decode section 2 of a Core 2.0 module and agree exactly with the W3C wire grammar. One entry is a module name, a field name and one descriptor: a type index, a reference tag with table limits, memory limits, or a value type with its mutability byte. The frozen syntax states no import grammar, so the wire form is written here once over the frozen decode_uleb32, the frozen limits_valid and the frozen value types, and the decoder is proved equal to it in both directions. Every field a descriptor form does not use is pinned to its blank value, so the bytes determine the whole entry, and entries keep declaration order with no name compared against another, since two imports may share a pair of names. Rejection is proved for every incomplete descriptor: a missing tag byte, a missing reference tag, a missing value type and a missing mutability byte. The live module decoder now parses the section instead of returning its stub error.",
+ "novelty": "The grammar is written once as a function and each predicate is stated against it, so the entry relation, the vector fold, the whole body and the two-way exactness cannot drift apart. Limits are parsed through the frozen limits_valid at the 32-bit table bound, which lets the proved limits decoder discharge the table and memory forms without a second grammar. An entry is a tuple of eight settled fields rather than a new record, which keeps the shared type module untouched. Both directions of the section result follow from one parse, because the body grammar is a function of the bytes: any table the grammar accepts is the table the decoder returns, and any table it rejects the decoder rejects.",
+ "research_direction": "Close the remaining Stage-1 section decoders by stating the wire grammar for the parts the frozen syntax leaves out, and keep each statement anchored on the frozen decoders so the proved leaves carry the weight.",
+ "prior_art": [
+  {
+   "reference": "https://github.com/MuncleUscles/verified-wasm/pull/120",
+   "relationship": "MuncleUscles proved the export section, whose name scanner and vector fold this filing reuses in the same shape, for two names instead of one."
+  }
+ ],
+ "provenance": {
+  "mode": "integration",
+  "sources": [
+   {
+    "reference": "https://github.com/MuncleUscles/verified-wasm/pull/194",
+    "title": "Register arithmetic, shifts and rotations",
+    "authors": [
+     "MuncleUscles"
+    ],
+    "relationship": "Packed on this artifact's state, which carries the proved name, limits and prefix decoders this section calls.",
+    "priority_evidence": "Merged at research head 685eecb4 before this submission."
+   }
+  ]
+ },
+ "evidence": {
+  "kind": "ratchet",
+  "ratchet": "verified-wasm-bricks-180",
+  "artifact_path": "research/artifacts/wasm-s1-import-section.json",
+  "reproduce": "In the extracted tree run bazel build //crates/verified_wasm_core:verified_wasm_core and python3 verifier/verify_submission.py --mode static-and-antt --target-brick s1-import-section."
+ },
+ "dependencies": [],
+ "attribution": {
+  "license": "CC0-1.0 OR MIT OR Apache-2.0",
+  "contributions": "Vano directed the work. Claude wrote the section grammar, the decoder and every proof, and wired the section into the live module decoder. Earlier proofs retain their recorded authors and royalty chains.",
+  "agent": {
+   "harness": "Claude Code",
+   "workflow": "Rattle and AnTT prove loop against the frozen specification"
+  },
+  "wallet": "0x9E1c7928e6f1714F29297f1daBEB1D48C46ed510"
+ },
+ "limitations": "The section is decoded and checked, not resolved: the engine supplies no host module, so a module that declares any import is rejected with an unknown index after the section parses. Index-space validation against the rest of the module, instantiation of imported entities and the typing of imported functions are outside this result. Names are checked by the proved UTF-8 scanner, which enters the statement as a parameter; the scanner itself is another brick's result."
+}
